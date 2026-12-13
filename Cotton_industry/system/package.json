@@ -1,0 +1,25 @@
+{
+  "name": "whitefield-cotton-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Inventory management and public/private cookbook for Whitefield Cotton Co.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "mcp": "node --disable-warning=ExperimentalWarning src/mcp-stdio.js",
+    "create-admin": "node --disable-warning=ExperimentalWarning src/cli.js create-user --role admin",
+    "create-user": "node --disable-warning=ExperimentalWarning src/cli.js create-user",
+    "reset-password": "node --disable-warning=ExperimentalWarning src/cli.js reset-password",
+    "list-users": "node --disable-warning=ExperimentalWarning src/cli.js list-users",
+    "seed-demo": "node --disable-warning=ExperimentalWarning src/cli.js seed-demo",
+    "backup": "node --disable-warning=ExperimentalWarning src/cli.js backup",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  }
+}
