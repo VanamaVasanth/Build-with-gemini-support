@@ -144,7 +144,19 @@ CREATE TABLE certificates (
 CREATE INDEX certificates_visibility ON certificates(visibility);
 `;
 
-export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
+// v4: per-key item scope. A scoped key reads only the items listed for it. Keys created before
+// this version keep reading every item (item_scope = 0), so existing applications are unaffected.
+const SCHEMA_V4 = `
+ALTER TABLE api_keys ADD COLUMN item_scope INTEGER NOT NULL DEFAULT 0 CHECK (item_scope IN (0, 1));
+
+CREATE TABLE api_key_items (
+  key_id  INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  PRIMARY KEY (key_id, item_id)
+) WITHOUT ROWID;
+`;
+
+export const MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
 
 function migrate(db) {
   const current = db.prepare('PRAGMA user_version').get().user_version;

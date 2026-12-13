@@ -513,6 +513,21 @@ describe('stdio server', () => {
     }
   });
 
+  it('applies a scoped key over stdio too', async () => {
+    const db = openDb(file);
+    const id = db.prepare('SELECT id FROM items WHERE sku = ?').get('LIST-LOW').id;
+    const narrow = createApiKey(db, { name: 'Local scoped', itemIds: [id] });
+    db.close();
+    const { client, transport, errors } = launch(narrow.key);
+    await client.connect(transport);
+    try {
+      assert.deepEqual((await call(client, 'search_inventory', {})).data.items.map((i) => i.sku), ['LIST-LOW']);
+      assert.ok((await call(client, 'get_inventory_item', { sku: 'HIDDEN' })).isError);
+      assert.deepEqual(errors, []);
+    } finally {
+      await client.close();
+    }
+  });
   it('serves private tools with a valid key, and stops when the key is revoked', async () => {
     const { client, transport, errors } = launch(stdioKey.key);
     await client.connect(transport);
@@ -543,6 +558,117 @@ describe('stdio server', () => {
     assert.equal(code, 1);
     assert.match(stderr, /not a valid, active API key/);
     assert.equal(stdout, '');
+  });
+});
+
+describe('keys limited to selected items', () => {
+  let scoped;
+  const itemId = (sku) => app.db.prepare('SELECT id FROM items WHERE sku = ?').get(sku).id;
+  const skusOf = (data) => data.items.map((i) => i.sku);
+
+  before(() => {
+    scoped = createApiKey(app.db, { name: 'Marketplace', itemIds: [itemId('HIDDEN'), itemId('LIST-LOW')] });
+    const cert = app.db.prepare(
+      `INSERT INTO certificates (title, issuer, visibility, mime_type, size_bytes, sha256, data) VALUES (?, 'Issuer', ?, 'application/pdf', 4, 'x', X'25504446')`,
+    );
+    cert.run('Public cert', 'public');
+    cert.run('Private cert', 'private');
+  });
+
+  it('reads only its items in every inventory tool and the resource', () =>
+    withClient(scoped.key, async (c) => {
+      assert.deepEqual(skusOf((await call(c, 'search_inventory', {})).data), ['HIDDEN', 'LIST-LOW']);
+      assert.deepEqual(skusOf((await call(c, 'search_inventory', { query: 'Shed' })).data), ['HIDDEN', 'LIST-LOW']);
+      assert.deepEqual(skusOf((await call(c, 'list_low_stock')).data), ['LIST-LOW']);
+      assert.equal((await call(c, 'inventory_summary')).data.active_items, 2);
+      const resource = JSON.parse((await c.readResource({ uri: 'cotton://inventory' })).contents[0].text);
+      assert.deepEqual(resource.items.map((i) => i.sku), ['HIDDEN', 'LIST-LOW']);
+      assert.equal((await call(c, 'get_inventory_item', { sku: 'hidden' })).data.item.quantity_on_hand, 500);
+    }));
+
+  it('answers for an out-of-scope item exactly as for a missing one', () =>
+    withClient(scoped.key, async (c) => {
+      const outside = await call(c, 'get_inventory_item', { sku: 'LIST-IN' });
+      const missing = await call(c, 'get_inventory_item', { sku: 'NOPE' });
+      assert.ok(outside.isError && missing.isError);
+      assert.equal(outside.text.replace('LIST-IN', 'X'), missing.text.replace('NOPE', 'X'));
+      const lines = (await call(c, 'check_availability', { lines: [{ sku: 'LIST-IN', quantity: 1 }, { sku: 'HIDDEN', quantity: 1 }] })).data.lines;
+      assert.deepEqual(lines.map((l) => l.status), ['not_found', 'ok']);
+      assert.ok(!JSON.stringify(lines[0]).includes('100'), 'out-of-scope quantity leaked');
+    }));
+
+  it('still sees the public catalogue, and only public certificates', async () => {
+    await withClient(scoped.key, async (c) => {
+      assert.deepEqual(skusOf((await call(c, 'search_catalogue', {})).data), ['LIST-IN', 'LIST-LOW', 'LIST-OUT']);
+      assert.deepEqual((await call(c, 'list_certificates')).data.certificates.map((x) => x.title), ['Public cert']);
+    });
+    await withClient(plainKey.key, async (c) => {
+      assert.deepEqual((await call(c, 'list_certificates')).data.certificates.map((x) => x.title).sort(), ['Private cert', 'Public cert']);
+    });
+  });
+
+  it('fails closed when a scoped key has no items', () => {
+    const empty = createApiKey(app.db, { name: 'Empty', itemIds: [] });
+    return withClient(empty.key, async (c) => {
+      assert.equal((await call(c, 'search_inventory', {})).data.items.length, 0);
+      assert.equal((await call(c, 'inventory_summary')).data.active_items, 0);
+    });
+  });
+
+  it('lets an admin create and change a scoped key, with the change applied on the next request', async () => {
+    const admin = await signedIn('boss');
+    const staff = await signedIn('sam');
+    assert.equal((await staff.post('/api/keys', { name: 'x', item_scope: 'selected', skus: 'LIST-IN' })).status, 403);
+    for (const skus of ['', '  , ', 'LIST-IN, NOPE', 'ARCH', 42]) {
+      const res = await admin.post('/api/keys', { name: 'Bad scope', item_scope: 'selected', skus });
+      assert.equal(res.status, 422, String(skus));
+      assert.ok(res.json.fields.skus, String(skus));
+    }
+    assert.equal((await admin.post('/api/keys', { name: 'Bad scope', item_scope: 'some' })).status, 422);
+
+    const made = await admin.post('/api/keys', { name: 'Samanvaya', item_scope: 'selected', skus: 'list-in,\nLIST-IN  LIST-OUT' });
+    assert.equal(made.status, 201, made.text);
+    assert.equal(made.json.key.item_scope, 'selected');
+    assert.deepEqual(made.json.key.item_skus, ['LIST-IN', 'LIST-OUT']);
+    const key = made.json.secret;
+    await withClient(key, async (c) => assert.deepEqual(skusOf((await call(c, 'search_inventory', {})).data), ['LIST-IN', 'LIST-OUT']));
+
+    const changed = await admin.put(`/api/keys/${made.json.key.id}/items`, { skus: 'HIDDEN' });
+    assert.equal(changed.status, 200, changed.text);
+    assert.deepEqual(changed.json.key.item_skus, ['HIDDEN']);
+    await withClient(key, async (c) => assert.deepEqual(skusOf((await call(c, 'search_inventory', {})).data), ['HIDDEN']));
+    assert.equal((await staff.put(`/api/keys/${made.json.key.id}/items`, { skus: 'LIST-IN' })).status, 403);
+    assert.equal((await admin.put(`/api/keys/${made.json.key.id}/items`, { skus: '' })).status, 422);
+
+    const all = await admin.post('/api/keys', { name: 'Everything' });
+    assert.equal(all.json.key.item_scope, 'all');
+    assert.equal(all.json.key.item_skus, null);
+    assert.equal((await admin.put(`/api/keys/${all.json.key.id}/items`, { skus: 'HIDDEN' })).status, 409);
+    await admin.post(`/api/keys/${made.json.key.id}/revoke`);
+    assert.equal((await admin.put(`/api/keys/${made.json.key.id}/items`, { skus: 'HIDDEN' })).status, 409);
+
+    const listed = (await admin.get('/api/keys')).json.keys.find((k) => k.id === made.json.key.id);
+    assert.deepEqual([listed.item_scope, listed.item_skus], ['selected', ['HIDDEN']]);
+    const actions = (await admin.get('/api/audit')).json.entries.map((e) => e.action);
+    assert.ok(actions.includes('apikey.scope'));
+  });
+
+  it('keeps keys from a version 3 database reading every item', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cotton-mig4-'));
+    try {
+      const file = path.join(dir, 'v3.db');
+      const old = new DatabaseSync(file);
+      for (const sql of MIGRATIONS.slice(0, 3)) old.exec(sql);
+      old.exec('PRAGMA user_version = 3');
+      old.prepare(`INSERT INTO api_keys (name, key_prefix, key_hash) VALUES ('Old', 'cmk_xxxxxxxx', 'h')`).run();
+      old.close();
+      const db = openDb(file);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, MIGRATIONS.length);
+      assert.equal(db.prepare('SELECT item_scope FROM api_keys').get().item_scope, 0);
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

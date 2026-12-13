@@ -118,6 +118,17 @@ export const apiKeysPage = {
         intro: 'A key lets another application read your private inventory through MCP. Create one key per application, so you can revoke each separately.',
         fields: [
           { name: 'name', label: 'Application name', required: true, maxlength: 60, hint: 'For example: Sales finder app.' },
+          {
+            name: 'item_scope',
+            label: 'Items it can read',
+            type: 'radio',
+            value: 'selected',
+            options: [
+              { value: 'selected', label: 'Selected items only', hint: 'Recommended for outside applications such as a marketplace. It also sees public certificates only.' },
+              { value: 'all', label: 'All items', hint: 'Every active item, and all certificates.' },
+            ],
+          },
+          { name: 'skus', label: 'Item codes (for selected items)', type: 'textarea', rows: 3, maxlength: 12000, hint: 'Separate codes with commas or new lines, for example YRN-C30, RAW-MED-27.' },
           { name: 'can_see_costs', label: 'Also allow it to see unit costs and stock value', type: 'checkbox', value: false },
         ],
         onSubmit: async (v) => {
@@ -127,6 +138,22 @@ export const apiKeysPage = {
         },
       });
     }
+
+    function editItems(k) {
+      formDialog({
+        title: `Items for "${k.name}"`,
+        submitLabel: 'Save items',
+        intro: 'The application sees only these items from its next request.',
+        fields: [{ name: 'skus', label: 'Item codes', type: 'textarea', rows: 5, maxlength: 12000, required: true, value: k.item_skus.join(', '), hint: 'Separate codes with commas or new lines.' }],
+        onSubmit: async (v) => {
+          await api(`/api/keys/${k.id}/items`, { method: 'PUT', body: v });
+          toast('Items saved.');
+          load();
+        },
+      });
+    }
+
+    const scopeText = (k) => (k.item_scope === 'selected' ? `${k.item_skus.length} selected item${k.item_skus.length === 1 ? '' : 's'}` : 'All items');
 
     view.append(
       pageHead('API keys', h('button', { type: 'button', class: 'btn', onclick: createKey }, 'Create key')),
@@ -145,13 +172,14 @@ export const apiKeysPage = {
       clear(results).append(
         keys.length
           ? table(
-              ['Application', 'Key', 'Can see', 'Created', 'Last used', 'Status', ''],
+              ['Application', 'Key', 'Items', 'Can see', 'Created', 'Last used', 'Status', ''],
               keys.map((k) =>
                 h(
                   'tr',
                   null,
                   h('td', null, k.name),
                   h('td', null, h('code', null, `${k.key_prefix}\u2026`)),
+                  h('td', null, scopeText(k)),
                   h('td', null, k.can_see_costs ? 'Stock and costs' : 'Stock only'),
                   h('td', null, fmtDate(k.created_at), k.created_by ? h('span', { class: 'sub' }, `by ${k.created_by}`) : null),
                   h('td', null, k.last_used_at ? fmtDate(k.last_used_at) : 'Never'),
@@ -159,6 +187,9 @@ export const apiKeysPage = {
                   h(
                     'td',
                     { class: 'actions' },
+                    !k.revoked_at && k.item_scope === 'selected'
+                      ? h('button', { type: 'button', class: 'btn btn-small btn-secondary', onclick: () => editItems(k) }, 'Edit items')
+                      : null,
                     k.revoked_at
                       ? null
                       : h(

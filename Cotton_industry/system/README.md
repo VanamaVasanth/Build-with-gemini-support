@@ -84,7 +84,7 @@ There are two ways to connect, with the same tools:
 | --- | --- | --- |
 | Tools | `search_catalogue`, `get_catalogue_item` | Those two, plus `search_inventory`, `get_inventory_item`, `check_availability`, `list_low_stock`, `inventory_summary` |
 | Resources | `cotton://catalogue` | Also `cotton://inventory` |
-| Items visible | Only items an admin has **listed in the public catalogue** | All active items (archived ones only on request) |
+| Items visible | Only items an admin has **listed in the public catalogue** | All active items (archived ones only on request), or only the key's selected items |
 | Per item | Code, name, category, unit, and `in_stock` / `low_stock` / `out_of_stock` | Exact quantity on hand, reorder level, location, status |
 | Unit cost and stock value | Never | Only if the key was created with cost access |
 | Item notes | Never | Never |
@@ -111,9 +111,20 @@ The system stores and serves whatever you upload. It does not check with the iss
 ### Creating a key
 
 1. Sign in as an admin and open **API keys**.
-2. Choose **Create key**, name the application, and decide whether it may see costs.
-3. Copy the key now. It starts with `cmk_` and is shown only once. If it is lost, revoke it and create another.
-4. Give the key to the application as a secret setting, not in code.
+2. Choose **Create key** and name the application.
+3. Choose which items it can read. **Selected items only** (the default) takes a list of item codes, for example `YRN-C30, RAW-MED-27`. **All items** gives every active item.
+4. Decide whether it may see costs.
+5. Copy the key now. It starts with `cmk_` and is shown only once. If it is lost, revoke it and create another.
+6. Give the key to the application as a secret setting, not in code.
+
+A key for selected items:
+
+- sees only those items in `search_inventory`, `get_inventory_item`, `check_availability`, `list_low_stock`, `inventory_summary` and `cotton://inventory`. Any other item answers exactly like one that does not exist.
+- sees **public certificates only**, because certificates cover the whole company rather than single items.
+- still sees the public catalogue, like any caller.
+- reads nothing if its list is empty.
+
+Use **Edit items** on the key to change its list. The change applies from the application's next request. A key's type (selected or all items) is fixed when it is created. Keys made before this feature read all items, as before.
 
 Create one key per application, so you can revoke each on its own. Revoking takes effect immediately, including for running stdio sessions.
 
@@ -218,7 +229,7 @@ The tests cover sign-in and lockout, role limits, stock arithmetic (including si
 - Certificates are company-wide. They are not attached to individual products.
 - Documents are sent to applications whole (up to about 7 MB once encoded), so they suit server-side applications better than chat assistants.
 - API keys do not expire on their own. Revoke keys you no longer need.
-- Everyone with a key sees the same items. There are no per-key item lists.
+- A key's item list is set by item code. Items added later are not included until an admin adds them to the list.
 
 ## Folder guide
 

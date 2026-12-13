@@ -1,5 +1,5 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { verifyApiKey } from './apikeys.js';
+import { accessForKey, verifyApiKey } from './apikeys.js';
 import { HttpError, readJson } from './http.js';
 import { PUBLIC_ACCESS, createMcpServer } from './mcp.js';
 
@@ -58,7 +58,7 @@ export function createMcpHttpHandler({ db, limiter }) {
         limiter.fail(limitKey);
         return rpcError(res, 401, -32001, 'Invalid or revoked API key.', { 'WWW-Authenticate': 'Bearer realm="whitefield-cotton-mcp"' });
       }
-      access = { level: 'private', canSeeCosts: key.canSeeCosts, keyName: key.name };
+      access = accessForKey(key);
     }
 
     let body;

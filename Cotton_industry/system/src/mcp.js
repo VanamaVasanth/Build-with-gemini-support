@@ -28,7 +28,8 @@ const INSTRUCTIONS =
   'With a valid API key you can also read exact quantities, check whether an order can be fulfilled, and list items running low. ' +
   'Quantities are totals on hand. Open orders and reservations are not tracked, so "available" means "on hand". ' +
   'The company\'s certificates (quality, sustainability and similar) can be listed and downloaded as documents: ' +
-  'without a key you get the public, unexpired ones; with a key you get all of them, each marked expired or not.';
+  'without a key you get the public, unexpired ones; with a key you get all of them, each marked expired or not. ' +
+  'A key can be limited to selected items. Such a key sees only those items, and public certificates only.';
 
 const AVAILABILITY = { ok: 'in_stock', low: 'low_stock', out: 'out_of_stock' };
 const availabilityOf = (row) => AVAILABILITY[stockStatus(row)];
@@ -77,11 +78,18 @@ function privateItem(row, access) {
 
 const FETCH_CAP = 1000;
 
-function findItems(db, { query, category, availability, publicOnly = false, includeArchived = false, searchLocation = false }) {
+// A scoped key reads only the items listed for it. The list is read on every query, never cached.
+const IN_SCOPE = 'id IN (SELECT item_id FROM api_key_items WHERE key_id = ?)';
+
+function findItems(db, { query, category, availability, publicOnly = false, includeArchived = false, searchLocation = false, scopeKeyId = null }) {
   const where = [];
   const params = [];
   if (!includeArchived) where.push('archived = 0');
   if (publicOnly) where.push('public_listing = 1');
+  if (scopeKeyId !== null) {
+    where.push(IN_SCOPE);
+    params.push(scopeKeyId);
+  }
   if (category) {
     where.push('category = ?');
     params.push(category);
@@ -97,8 +105,10 @@ function findItems(db, { query, category, availability, publicOnly = false, incl
   return availability ? rows.filter((r) => availabilityOf(r) === availability) : rows;
 }
 
-function findBySku(db, sku, { publicOnly = false } = {}) {
-  const row = db.prepare('SELECT * FROM items WHERE sku = ?').get(sku);
+function findBySku(db, sku, { publicOnly = false, scopeKeyId = null } = {}) {
+  const row = scopeKeyId === null
+    ? db.prepare('SELECT * FROM items WHERE sku = ?').get(sku)
+    : db.prepare(`SELECT * FROM items WHERE sku = ? AND ${IN_SCOPE}`).get(sku, scopeKeyId);
   if (!row) return null;
   if (publicOnly && (row.public_listing !== 1 || row.archived === 1)) return null;
   return row;
@@ -159,6 +169,8 @@ function registerPublicTools(server, db) {
 }
 
 function registerPrivateTools(server, db, access) {
+  // Out-of-scope items answer exactly like items that do not exist.
+  const scopeKeyId = access.scoped ? access.keyId : null;
   // If the key was revoked while a long-lived connection (stdio) is open, stop answering.
   const guarded = (handler) => async (args) => {
     if (access.recheck && !access.recheck()) return fail('This API key is no longer valid. It may have been revoked.');
@@ -188,6 +200,7 @@ function registerPrivateTools(server, db, access) {
         availability: status === 'any' ? undefined : status,
         includeArchived: include_archived,
         searchLocation: true,
+        scopeKeyId,
       });
       return ok({ total_matches: all.length, returned: Math.min(all.length, limit), items: all.slice(0, limit).map((r) => privateItem(r, access)) });
     }),
@@ -202,7 +215,7 @@ function registerPrivateTools(server, db, access) {
       annotations: READ_ONLY,
     },
     guarded(async ({ sku }) => {
-      const row = findBySku(db, sku);
+      const row = findBySku(db, sku, { scopeKeyId });
       return row ? ok({ item: privateItem(row, access) }) : fail(`No item with SKU "${sku}".`);
     }),
   );
@@ -236,7 +249,7 @@ function registerPrivateTools(server, db, access) {
         seen.add(key);
       }
       const results = lines.map((line) => {
-        const row = findBySku(db, line.sku);
+        const row = findBySku(db, line.sku, { scopeKeyId });
         if (!row) {
           return { sku: line.sku, status: 'not_found', requested: line.quantity, available: false };
         }
@@ -266,7 +279,7 @@ function registerPrivateTools(server, db, access) {
       annotations: READ_ONLY,
     },
     guarded(async ({ limit }) => {
-      const low = findItems(db, {}).filter((r) => stockStatus(r) !== 'ok');
+      const low = findItems(db, { scopeKeyId }).filter((r) => stockStatus(r) !== 'ok');
       const urgency = (r) => (r.quantity <= 0 ? -1 : r.quantity / (r.reorder_level || 1));
       low.sort((a, b) => urgency(a) - urgency(b));
       return ok({ total_matches: low.length, returned: Math.min(low.length, limit), items: low.slice(0, limit).map((r) => privateItem(r, access)) });
@@ -282,7 +295,7 @@ function registerPrivateTools(server, db, access) {
       annotations: READ_ONLY,
     },
     guarded(async () => {
-      const rows = findItems(db, {});
+      const rows = findItems(db, { scopeKeyId });
       const byCategory = new Map();
       const counts = { in_stock: 0, low_stock: 0, out_of_stock: 0 };
       let value = 0;
@@ -317,7 +330,7 @@ function registerPrivateTools(server, db, access) {
     },
     async (uri) => {
       if (access.recheck && !access.recheck()) throw new Error('This API key is no longer valid.');
-      const items = findItems(db, { searchLocation: true }).map((r) => privateItem(r, access));
+      const items = findItems(db, { searchLocation: true, scopeKeyId }).map((r) => privateItem(r, access));
       return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify({ count: items.length, items }) }] };
     },
   );
@@ -344,7 +357,8 @@ function certificateMeta(row, access) {
 }
 
 function registerCertificateTools(server, db, access) {
-  const publicOnly = access.level !== 'private';
+  // Certificates are company-wide, not per item, so a key limited to selected items gets public ones only.
+  const publicOnly = access.level !== 'private' || access.scoped === true;
   // A key revoked while a long-lived stdio session is open stops working straight away.
   const keyStillValid = () => publicOnly || !access.recheck || access.recheck();
   const REVOKED = 'This API key is no longer valid. It may have been revoked.';
@@ -421,7 +435,7 @@ function registerCertificateTools(server, db, access) {
 
 /**
  * Build an MCP server for one caller.
- * `access` is PUBLIC_ACCESS, or { level: 'private', canSeeCosts, keyName, recheck? }.
+ * `access` is PUBLIC_ACCESS, or { level: 'private', canSeeCosts, keyName, keyId, scoped, recheck? } (see accessForKey).
  * Tools the caller may not use are not registered at all, so they do not appear in tools/list.
  */
 export function createMcpServer(db, access = PUBLIC_ACCESS) {

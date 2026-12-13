@@ -5,7 +5,7 @@
 //
 // IMPORTANT: stdout carries the protocol. Never write anything else to stdout in this file or the modules it uses.
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { verifyApiKey } from './apikeys.js';
+import { accessForKey, verifyApiKey } from './apikeys.js';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { PUBLIC_ACCESS, createMcpServer } from './mcp.js';
@@ -22,8 +22,9 @@ if (token) {
     process.exit(1);
   }
   // Long-lived process: re-check on every call so a revoked key stops working without a restart.
-  access = { level: 'private', canSeeCosts: key.canSeeCosts, keyName: key.name, recheck: () => verifyApiKey(db, token) !== null };
-  console.error(`Whitefield Cotton MCP: private access as key "${key.name}"${key.canSeeCosts ? ' (costs visible)' : ''}.`);
+  access = accessForKey(key, { recheck: () => verifyApiKey(db, token) !== null });
+  const scope = key.scoped ? ', selected items only' : '';
+  console.error(`Whitefield Cotton MCP: private access as key "${key.name}"${key.canSeeCosts ? ' (costs visible)' : ''}${scope}.`);
 } else {
   console.error('Whitefield Cotton MCP: public catalogue only. Set COTTON_MCP_KEY for full inventory access.');
 }
